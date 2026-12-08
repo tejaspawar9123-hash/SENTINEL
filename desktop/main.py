@@ -1,5 +1,6 @@
 
 import sys
+import time
 import requests
 
 from PySide6.QtWidgets import (
@@ -16,10 +17,12 @@ BACKEND_URL = "http://127.0.0.1:8000"
 
 
 # Background Windows Security Event Monitor
+
 class EventMonitor(QThread):
 
     event_reported = Signal(str)
     monitor_error = Signal(str)
+    heartbeat_status = Signal(str)
 
     def __init__(self, token, device_id):
         super().__init__()
@@ -46,7 +49,32 @@ class EventMonitor(QThread):
             self.monitor_error.emit(str(error))
             return
 
+        last_heartbeat = 0
+
         while self.running:
+
+            # Send heartbeat every 10 seconds
+            if time.monotonic() - last_heartbeat >= 10:
+
+                try:
+                    response = requests.post(
+                        f"{BACKEND_URL}/devices/{self.device_id}/heartbeat",
+                        headers={
+                            "Authorization": f"Bearer {self.token}"
+                        },
+                        timeout=5
+                    )
+
+                    response.raise_for_status()
+
+                    self.heartbeat_status.emit("Device: Online")
+
+                except requests.RequestException as error:
+                    self.heartbeat_status.emit(
+                        f"Heartbeat failed: {error}"
+                    )
+
+                last_heartbeat = time.monotonic()
 
             try:
                 records = get_latest_records()
@@ -69,7 +97,6 @@ class EventMonitor(QThread):
                     event_id = event.EventID & 0xFFFF
 
                     if event_id not in EVENT_NAMES:
-                        last_record = event.RecordNumber
                         continue
 
                     event_type, severity = EVENT_NAMES[event_id]
@@ -95,8 +122,6 @@ class EventMonitor(QThread):
                     )
 
                     response.raise_for_status()
-
-                    last_record = event.RecordNumber
 
                     self.event_reported.emit(
                         f"Detected and reported: {event_type}"
@@ -350,6 +375,10 @@ class SentinelApp(QWidget):
             self.on_monitor_error
         )
 
+        self.monitor_thread.heartbeat_status.connect(
+            self.on_heartbeat_status
+        )
+
         self.monitor_thread.finished.connect(
             self.on_monitor_stopped
         )
@@ -489,6 +518,12 @@ class SentinelApp(QWidget):
             self.monitor_status.setText("Monitoring: Stopping...")
 
             self.stop_button.setEnabled(False)
+
+    def on_heartbeat_status(self, message):
+
+        self.protection_status.setText(
+            f"Monitoring: Active | {message}"
+        )
 
 
 
