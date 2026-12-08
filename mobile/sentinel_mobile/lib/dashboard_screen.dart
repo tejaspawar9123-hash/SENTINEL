@@ -3,6 +3,7 @@ import 'package:http/http.dart' as http;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'dart:convert';
+import 'dart:async';
 
 import 'device_details_screen.dart';
 
@@ -27,10 +28,29 @@ class _DashboardScreenState extends State<DashboardScreen> {
   String selectedFilter = 'All';
   String searchText = '';
 
+  Timer? heartbeatTimer;
+  Timer? statusRefreshTimer;
+
+  int? androidDeviceId;
+
+  String heartbeatStatus = 'Not connected';
+
+  bool sendingHeartbeat = false;
+
   @override
   void initState() {
     super.initState();
     loadDashboard();
+    startStatusRefresh();
+  }
+
+  void startStatusRefresh() {
+    statusRefreshTimer?.cancel();
+
+    statusRefreshTimer = Timer.periodic(
+      const Duration(seconds: 15),
+      (_) => loadDashboard(),
+    );
   }
 
   Future<void> loadDashboard() async {
@@ -75,8 +95,25 @@ class _DashboardScreenState extends State<DashboardScreen> {
             .map((item) => Map<String, dynamic>.from(item))
             .toList();
 
+        androidDeviceId = null;
+
+        for (var device in devices) {
+          if (device['platform'] == 'Android') {
+            androidDeviceId = device['id'];
+            break;
+          }
+        }
+
         loading = false;
       });
+
+      if (androidDeviceId != null) {
+        startHeartbeat(token);
+      } else {
+        setState(() {
+          heartbeatStatus = 'Android device not registered';
+        });
+      }
     } catch (e) {
       if (!mounted) return;
 
@@ -118,6 +155,50 @@ class _DashboardScreenState extends State<DashboardScreen> {
         .showSnackBar(SnackBar(content: Text(message)));
   }
 
+  void startHeartbeat(String token) {
+    heartbeatTimer?.cancel();
+
+    if (androidDeviceId == null) return;
+
+    sendHeartbeat(token);
+
+    heartbeatTimer = Timer.periodic(
+      const Duration(seconds: 10),
+      (_) => sendHeartbeat(token),
+    );
+  }
+
+  Future<void> sendHeartbeat(String token) async {
+    if (androidDeviceId == null || sendingHeartbeat) return;
+
+    sendingHeartbeat = true;
+
+    try {
+      final response = await http
+          .post(
+            Uri.parse('$baseUrl/devices/$androidDeviceId/heartbeat'),
+            headers: {'Authorization': 'Bearer $token'},
+          )
+          .timeout(const Duration(seconds: 5));
+
+      if (!mounted) return;
+
+      setState(() {
+        heartbeatStatus = response.statusCode == 200
+            ? 'Online'
+            : 'Heartbeat failed';
+      });
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        heartbeatStatus = 'Connection failed';
+      });
+    } finally {
+      sendingHeartbeat = false;
+    }
+  }
+
   Future<void> logout() async {
     final confirm = await showDialog<bool>(
       context: context,
@@ -139,6 +220,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
     if (confirm != true) return;
 
+    heartbeatTimer?.cancel();
+
     await storage.delete(key: 'access_token');
 
     if (!mounted) return;
@@ -148,6 +231,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   @override
   void dispose() {
+    heartbeatTimer?.cancel();
+    statusRefreshTimer?.cancel();
     searchController.dispose();
     super.dispose();
   }
@@ -222,6 +307,32 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   const Text(
                     'Your protection hub',
                     style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold),
+                  ),
+
+                  const SizedBox(height: 15),
+
+                  Container(
+                    padding: const EdgeInsets.all(15),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF171F33),
+                      borderRadius: BorderRadius.circular(15),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.smartphone, color: Color(0xFF8175FF)),
+                        const SizedBox(width: 12),
+                        const Expanded(child: Text('This phone connection')),
+                        Text(
+                          heartbeatStatus,
+                          style: TextStyle(
+                            color: heartbeatStatus == 'Online'
+                                ? Colors.greenAccent
+                                : Colors.orangeAccent,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
 
                   const SizedBox(height: 20),
@@ -430,6 +541,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
         ? Icons.laptop_windows
         : Icons.phone_android;
 
+    final isOnline = device['status'] == 'online';
+    final statusColor = isOnline ? Colors.greenAccent : Colors.grey;
+
     return InkWell(
       borderRadius: BorderRadius.circular(17),
       onTap: () {
@@ -455,6 +569,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
               child: Icon(icon, color: const Color(0xFF958AFF)),
             ),
             const SizedBox(width: 14),
+
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -471,9 +586,26 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       fontSize: 12,
                     ),
                   ),
+                  const SizedBox(height: 7),
+
+                  Row(
+                    children: [
+                      Icon(Icons.circle, size: 9, color: statusColor),
+                      const SizedBox(width: 6),
+                      Text(
+                        isOnline ? 'Online' : 'Offline',
+                        style: TextStyle(
+                          color: statusColor,
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                  ),
                 ],
               ),
             ),
+
             const Icon(
               Icons.arrow_forward_ios,
               color: Color(0xFF9BA9C8),
@@ -481,6 +613,22 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget emptyCard(String message) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(22),
+      decoration: BoxDecoration(
+        color: const Color(0xFF171F33),
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Text(
+        message,
+        textAlign: TextAlign.center,
+        style: const TextStyle(color: Color(0xFF9BA9C8)),
       ),
     );
   }
@@ -552,22 +700,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
           ),
         ],
-      ),
-    );
-  }
-
-  Widget emptyCard(String message) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(22),
-      decoration: BoxDecoration(
-        color: const Color(0xFF171F33),
-        borderRadius: BorderRadius.circular(16),
-      ),
-      child: Text(
-        message,
-        textAlign: TextAlign.center,
-        style: const TextStyle(color: Color(0xFF9BA9C8)),
       ),
     );
   }

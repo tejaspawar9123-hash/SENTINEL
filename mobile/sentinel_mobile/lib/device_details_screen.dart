@@ -1,5 +1,12 @@
 import 'package:flutter/material.dart';
 
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+import 'api_config.dart';
+
 class DeviceDetailsScreen extends StatelessWidget {
   final Map<String, dynamic> device;
   final List<Map<String, dynamic>> events;
@@ -10,12 +17,87 @@ class DeviceDetailsScreen extends StatelessWidget {
     required this.events,
   });
 
+  Future<void> requestRemoteLock(BuildContext context) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Remote Lock'),
+        content: const Text(
+          'Are you sure you want to lock your Windows laptop?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Lock Laptop'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm != true) return;
+
+    try {
+      const storage = FlutterSecureStorage();
+      final token = await storage.read(key: 'access_token');
+
+      if (token == null) {
+        throw Exception('Please sign in again.');
+      }
+
+      final response = await http
+          .post(
+            Uri.parse('$baseUrl/commands/'),
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $token',
+            },
+            body: jsonEncode({
+              'device_id': device['id'],
+              'command_type': 'lock',
+            }),
+          )
+          .timeout(const Duration(seconds: 10));
+
+      if (!context.mounted) return;
+
+      if (response.statusCode == 200 || response.statusCode == 201) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Remote lock command sent successfully.'),
+          ),
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Request failed: ${response.body}')),
+        );
+      }
+    } catch (e) {
+      if (!context.mounted) return;
+
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Error: $e')));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final name = device['device_name'] ?? 'Unknown Device';
     final platform = device['platform'] ?? 'Unknown';
     final uid = device['device_uid'] ?? 'Not available';
     final id = device['id']?.toString() ?? 'Not available';
+
+    final status = (device['status'] ?? 'offline').toString();
+    final isOnline = status.toLowerCase() == 'online';
+
+    final lastSeen = DateTime.tryParse((device['last_seen'] ?? '').toString());
+
+    final lastSeenText = lastSeen == null
+        ? 'Never connected'
+        : lastSeen.toLocal().toString().substring(0, 16);
 
     final deviceEvents = events
         .where(
@@ -87,6 +169,10 @@ class DeviceDetailsScreen extends StatelessWidget {
           infoCard('Device UID', uid.toString()),
           infoCard('Platform', platform.toString()),
 
+          infoCard('Connection Status', isOnline ? 'Online' : 'Offline'),
+
+          infoCard('Last Connected', lastSeenText),
+
           const SizedBox(height: 25),
 
           const Text(
@@ -116,6 +202,21 @@ class DeviceDetailsScreen extends StatelessWidget {
             'Under development.',
             Colors.blue,
           ),
+
+          if (isWindows) ...[
+            const SizedBox(height: 10),
+
+            ElevatedButton.icon(
+              onPressed: () => requestRemoteLock(context),
+              icon: const Icon(Icons.lock),
+              label: const Text('Request Remote Lock'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFFE45F70),
+                foregroundColor: Colors.white,
+                minimumSize: const Size(double.infinity, 52),
+              ),
+            ),
+          ],
 
           const SizedBox(height: 25),
 
